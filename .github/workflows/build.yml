@@ -40,9 +40,9 @@ jobs:
             cmake \
             curl \
             git \
+            jq \
             libegl1-mesa-dev \
             libgl1-mesa-dev \
-            libibus-1.0-dev \
             libtool \
             libltdl-dev \
             libxtst-dev \
@@ -50,10 +50,12 @@ jobs:
             libx11-dev \
             libxcursor-dev \
             libxext-dev \
+            libxfixes-dev \
             libxi-dev \
             libxinerama-dev \
             libxkbcommon-dev \
             libxrandr-dev \
+            libxrender-dev \
             m4 \
             ninja-build \
             pkg-config \
@@ -74,7 +76,11 @@ jobs:
 
       - name: Bootstrap vcpkg
         run: |
-          git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          vcpkg_revision=$(jq -er '."builtin-baseline"' vcpkg.json)
+          git init "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" remote add origin https://github.com/microsoft/vcpkg.git
+          git -C "$VCPKG_ROOT" fetch --depth 1 origin "$vcpkg_revision"
+          git -C "$VCPKG_ROOT" checkout --detach FETCH_HEAD
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
 

@@ -1,6 +1,7 @@
 {
   "name": "rmlui-bgfx",
   "version-string": "0.1.0",
+  "builtin-baseline": "4cdabf495c0d3325ded99b2eb3cc1f5c89e5dfd5",
   "dependencies": [
     {
       "name": "rmlui",
@@ -19,7 +20,17 @@
     "samples": {
       "description": "Build the upstream RmlUi samples against the rmlui-bgfx SDL/bgfx backend.",
       "dependencies": [
-        "sdl3",
+        {
+          "name": "sdl3",
+          "default-features": false,
+          "features": ["x11"],
+          "platform": "linux | bsd"
+        },
+        {
+          "name": "sdl3",
+          "default-features": false,
+          "platform": "!linux & !bsd"
+        },
         "sdl3-image",
         "stb",
         "lua",
@@ -28,5 +39,11 @@
         "lunasvg"
       ]
     }
-  }
+  },
+  "overrides": [
+    {
+      "name": "sdl3",
+      "version": "3.4.20#1"
+    }
+  ]
 }

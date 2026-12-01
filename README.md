@@ -19,6 +19,10 @@ into applications that do not use them.
 
 ## Build and test the renderer
 
+Use a vcpkg checkout at the `builtin-baseline` revision in `vcpkg.json` (CI
+checks out this exact revision), and set `VCPKG_ROOT` to that checkout after
+bootstrapping it.
+
 ```sh
 cmake --preset linux-debug
 cmake --build --preset linux-debug
@@ -123,6 +127,10 @@ material_shaders.clear_mouse_position();
 The `samples/` directory contains an SDL3/bgfx backend overlay for upstream RmlUi samples. This is useful for testing renderer behavior against RmlUi's own sample suite without forking RmlUi or embedding an application-specific runtime.
 
 The sample build needs an upstream RmlUi source checkout. Pass it with `RMLUI_BGFX_RMLUI_SOURCE_DIR` unless your local checkout layout already matches the preset default.
+
+SDL3 is pinned in `vcpkg.json` and uses only its X11 feature on Linux. Audio,
+udev, and other optional SDL3 backends are not needed by the sample renderer.
+The bgfx dependency itself still uses Wayland EGL on Linux.
 
 ```sh
 cmake --preset linux-samples \
