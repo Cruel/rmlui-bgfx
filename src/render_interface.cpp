@@ -1296,8 +1296,10 @@ struct RenderInterface::Impl {
                          base_bounds.logical.y + base_bounds.logical.h, base_bounds.logical.y,
                          -10000.0f, 10000.0f, 0.0f, caps ? caps->homogeneousDepth : false);
         } else {
-            if (!ensure_layer(0, base_bounds))
+            if (!ensure_layer(0, base_bounds)) {
+                fail_frame("failed to allocate root layer target");
                 return false;
+            }
             perf.add_full_frame_layer();
         }
         layer_pool.begin_frame();
@@ -1326,6 +1328,7 @@ struct RenderInterface::Impl {
     {
         if (!frame_failed && message) {
             std::fprintf(stderr, "[rmlui] %s\n", message);
+            frame_error = message;
         }
         RMLUI_BGFX_TRACE_FAILURE(&trace, "Frame", message ? message : "frame failed",
                                  { line.field("was_failed", frame_failed); });
@@ -1338,13 +1341,19 @@ struct RenderInterface::Impl {
     void submit(const GeometryRecord& geometry, Rml::Vector2f translation,
                 Rml::TextureHandle texture)
     {
-        if (frame_failed || !bgfx::isValid(program) || geometry.index_count == 0 ||
-            pass_builder.exhausted()) {
+        if (frame_failed || geometry.index_count == 0 || pass_builder.exhausted()) {
             return;
         }
         LayerRecord* layer = current_layer();
-        if (!layer)
+        if (!layer || !bgfx::isValid(program)) {
+            fail_frame("geometry target or program unavailable");
             return;
+        }
+        if (scissor_enabled) {
+            const auto scissor = clamp_scissor_local(scissor_region, layer->bounds.framebuffer);
+            if (scissor.Width() <= 0 || scissor.Height() <= 0)
+                return;
+        }
         const int lw = layer->texture_width;
         const int lh = layer->texture_height;
         auto pass = pass_builder.geometry(layer->framebuffer, lw, lh);
@@ -1359,12 +1368,15 @@ struct RenderInterface::Impl {
         }
         // Keep translation in RmlUi/global logical space. For compact non-transformed layers,
         // layer->projection already maps that global logical rectangle into the target-local view.
-        draw_context.submit_geometry(
+        if (!draw_context.submit_geometry(
             *pass, draw_resources(), geometry, *layer,
             BgfxGeometryDrawState{translation, bgfx_texture,
                                   ScissorState{scissor_enabled, scissor_region}, transform_valid,
                                   transform, layer->clip_mask_enabled, layer->msaa_enabled,
-                                  stencil_test_state(), flip_texture_y});
+                                  stencil_test_state(), flip_texture_y})) {
+            fail_frame("geometry submission failed");
+            return;
+        }
         add_submitted_region(*layer, geometry, translation);
     }
 
@@ -1809,12 +1821,14 @@ struct RenderInterface::Impl {
         // Clip-mask draws are stencil writes, not ordinary color rendering. GL3 disables color
         // writes for this pass; bgfx expresses the same intent through stencil-only state and a
         // white texture/program path at submission.
-        if (frame_failed || !bgfx::isValid(program) || geometry.index_count == 0 ||
+        if (frame_failed || geometry.index_count == 0 ||
             pass_builder.exhausted())
             return;
         LayerRecord* layer = current_layer();
-        if (!layer)
+        if (!layer || !bgfx::isValid(program)) {
+            fail_frame("clip mask target or program unavailable");
             return;
+        }
         const FbRect work_bounds = clip_work_bounds(layer, scissor);
         if (is_empty(work_bounds))
             return;
@@ -1825,10 +1839,11 @@ struct RenderInterface::Impl {
             return;
         perf.add_clip_mask(uint64_t(work_bounds.w) * uint64_t(work_bounds.h));
 
-        draw_context.submit_clip_mask(
+        if (!draw_context.submit_clip_mask(
             *pass, draw_resources(), geometry, *layer,
             BgfxClipMaskDrawState{translation, scissor, command_transform_valid,
-                                  command_transform.data(), layer->msaa_enabled, stencil_state});
+                                  command_transform.data(), layer->msaa_enabled, stencil_state}))
+            fail_frame("clip mask submission failed");
     }
 
     void apply_clip_command(const ClipCommand& command, bool record_on_layer)
@@ -1935,13 +1950,21 @@ struct RenderInterface::Impl {
     void submit_gradient(const ShaderRecord& shader, const GeometryRecord& geometry,
                          Rml::Vector2f translation)
     {
-        if (frame_failed || !bgfx::isValid(gradient_program) || geometry.index_count == 0 ||
+        if (frame_failed || geometry.index_count == 0 ||
             pass_builder.exhausted())
             return;
         LayerRecord* layer = current_layer();
         if (!layer || shader.kind != ShaderRecordKind::Gradient ||
-            shader.gradient.kind == GradientKind::Invalid || shader.gradient.stop_count == 0)
+            shader.gradient.kind == GradientKind::Invalid || shader.gradient.stop_count == 0 ||
+            !bgfx::isValid(gradient_program)) {
+            fail_frame("gradient target or program unavailable");
             return;
+        }
+        if (scissor_enabled) {
+            const auto scissor = clamp_scissor_local(scissor_region, layer->bounds.framebuffer);
+            if (scissor.Width() <= 0 || scissor.Height() <= 0)
+                return;
+        }
         const int lw = layer->texture_width;
         const int lh = layer->texture_height;
         auto pass = pass_builder.geometry(layer->framebuffer, lw, lh, "RmlUi.Gradient",
@@ -1950,11 +1973,14 @@ struct RenderInterface::Impl {
             return;
         perf.add_gradient();
 
-        draw_context.submit_gradient(
+        if (!draw_context.submit_gradient(
             *pass, draw_resources(), shader, geometry, *layer,
             BgfxGradientDrawState{translation, ScissorState{scissor_enabled, scissor_region},
                                   transform_valid, transform, layer->clip_mask_enabled,
-                                  layer->msaa_enabled, stencil_test_state()});
+                                  layer->msaa_enabled, stencil_test_state()})) {
+            fail_frame("gradient submission failed");
+            return;
+        }
         add_submitted_region(*layer, geometry, translation);
     }
 
@@ -2021,7 +2047,8 @@ struct RenderInterface::Impl {
         if (material_shader_provider->submit_decorator_shader(shader.material, context)) {
             perf.add_geometry(uint64_t(lw) * uint64_t(lh), geometry.index_count);
             add_submitted_region(*layer, geometry, translation);
-        }
+        } else
+            fail_frame("material shader submission failed");
     }
 
     void submit_shader(const ShaderRecord& shader, const GeometryRecord& geometry,
@@ -2104,6 +2131,27 @@ struct RenderInterface::Impl {
     bool scissor_enabled = false;
     Rml::Rectanglei scissor_region = Rml::Rectanglei::FromPositionSize({0, 0}, {0, 0});
     bool frame_failed = false;
+    const char* frame_error = nullptr;
+    FrameResult result;
+
+    void collect_frame_result()
+    {
+        if (result.code == FrameResultCode::ViewRangeExhausted ||
+            result.code == FrameResultCode::RenderingFailed)
+            return;
+        if (pass_builder.exhausted()) {
+            result = {FrameResultCode::ViewRangeExhausted, pass_builder.error()};
+        } else if (frame_failed) {
+            result = {FrameResultCode::RenderingFailed,
+                      frame_error ? frame_error : "RmlUi rendering failed"};
+        } else if (render_path == RenderPath::Reference && reference_renderer.frame_failed()) {
+            const auto* error = reference_renderer.frame_error();
+            result = {FrameResultCode::RenderingFailed,
+                      error ? error : "RmlUi reference rendering failed"};
+        } else {
+            result = {FrameResultCode::Success, {}};
+        }
+    }
     bool direct_base_requested = false;
     bool direct_base_presented = false;
     bool root_requires_preservation = false;
@@ -2211,6 +2259,12 @@ void RenderInterface::begin_frame_impl(bool reset_pass_scheduler)
 {
     g_active_render_interface = this;
     auto& impl = *m_impl;
+    if (reset_pass_scheduler)
+        impl.result = {};
+    else if (impl.result.code == FrameResultCode::Success)
+        impl.result = {};
+    impl.frame_failed = false;
+    impl.frame_error = nullptr;
     ++impl.frame_index;
     impl.trace.begin_frame(impl.frame_index, impl.surface);
     RenderTrace* frame_trace = &impl.trace;
@@ -2263,9 +2317,17 @@ void RenderInterface::begin_frame_continuation() { begin_frame_impl(false); }
 std::optional<bgfx::ViewId> RenderInterface::reserve_external_pass(bool continue_view_range)
 {
     auto& impl = *m_impl;
+    if (!continue_view_range) {
+        impl.result = {};
+        impl.frame_failed = false;
+        impl.frame_error = nullptr;
+    }
     impl.pass_builder.begin_frame(impl.width, impl.height, impl.viewport.x, impl.viewport.y,
                                   !continue_view_range);
     auto pass = impl.pass_builder.external(impl.output_framebuffer, impl.width, impl.height);
+    if (impl.pass_builder.exhausted() &&
+        impl.result.code != FrameResultCode::RenderingFailed)
+        impl.result = {FrameResultCode::ViewRangeExhausted, impl.pass_builder.error()};
     return pass ? std::optional<bgfx::ViewId>{pass->view} : std::nullopt;
 }
 
@@ -2280,8 +2342,9 @@ void RenderInterface::end_frame()
     if (m_impl->render_path == RenderPath::Reference) {
         m_impl->reference_renderer.end_frame();
     } else {
-        if (m_impl->frame_failed) {
+        if (m_impl->frame_failed || m_impl->pass_builder.exhausted()) {
             m_impl->layer_system.begin_frame();
+            m_impl->collect_frame_result();
             if (g_active_render_interface == this)
                 g_active_render_interface = nullptr;
             return;
@@ -2289,7 +2352,12 @@ void RenderInterface::end_frame()
         if (m_impl->layer_stack.size() != 1) {
             std::fprintf(stderr, "[rmlui] unbalanced layer stack at frame end: %zu\n",
                          m_impl->layer_stack.size());
+            m_impl->fail_frame("unbalanced layer stack at frame end");
             m_impl->layer_system.begin_frame();
+            m_impl->collect_frame_result();
+            if (g_active_render_interface == this)
+                g_active_render_interface = nullptr;
+            return;
         }
         if (!m_impl->direct_base_requested) {
             if (LayerRecord* base = m_impl->layer_for_handle(0)) {
@@ -2305,6 +2373,8 @@ void RenderInterface::end_frame()
                         LocalFbRect{0, 0, m_impl->width, m_impl->height}))) {
                     m_impl->fail_frame("end_frame final composite failed");
                 }
+            } else {
+                m_impl->fail_frame("missing root layer at frame end");
             }
         } else {
             m_impl->direct_base_presented = true;
@@ -2394,7 +2464,10 @@ void RenderInterface::end_frame()
     });
     if (g_active_render_interface == this)
         g_active_render_interface = nullptr;
+    m_impl->collect_frame_result();
 }
+
+FrameResult RenderInterface::frame_result() const { return m_impl->result; }
 
 Rml::CompiledGeometryHandle RenderInterface::CompileGeometry(Rml::Span<const Rml::Vertex> vertices,
                                                              Rml::Span<const int> indices)
@@ -2636,8 +2709,10 @@ Rml::LayerHandle RenderInterface::PushLayer()
     m_impl->perf.add_layer_push();
     const Rml::LayerHandle parent = m_impl->active_layer;
     const Rml::LayerHandle handle = Rml::LayerHandle(m_impl->layer_pool.push());
-    if (uint32_t(handle) == LayerPoolPlan::InvalidLayer)
+    if (uint32_t(handle) == LayerPoolPlan::InvalidLayer) {
+        m_impl->fail_frame("RmlUi layer pool exhausted");
         return handle;
+    }
     const ScissorState push_scissor{m_impl->scissor_enabled, m_impl->scissor_region};
     const bool push_transform_valid = m_impl->transform_valid;
     // Child layers are virtual at push time, so this is only a conservative containment fallback
@@ -2671,7 +2746,7 @@ void RenderInterface::PopLayer()
         return;
     }
     if (m_impl->layer_stack.size() <= 1) {
-        std::fprintf(stderr, "[rmlui] attempted to pop the base RmlUi layer\n");
+        m_impl->fail_frame("attempted to pop the base RmlUi layer");
         return;
     }
     m_impl->layer_system.pop_layer();

@@ -797,6 +797,24 @@ rmlui_bgfx::SurfaceMetrics GetSurfaceMetrics()
     return query_surface(data->window);
 }
 
+std::unique_ptr<rmlui_bgfx::RenderInterface>
+CreateOffscreenRenderer(rmlui_bgfx::SurfaceMetrics surface, rmlui_bgfx::ViewRange views,
+                        rmlui_bgfx::RenderPath path, bgfx::FrameBufferHandle framebuffer)
+{
+    RMLUI_ASSERT(data);
+    rmlui_bgfx::RendererConfig config;
+    config.surface = surface;
+    config.views = views;
+    config.shaders = &data->shaders;
+    config.textures = &data->textures;
+    config.diagnostics = &data->diagnostics;
+    config.render_path = path;
+    config.reference_msaa_samples = 0;
+    config.output_framebuffer = framebuffer;
+    config.preserve_backbuffer = true;
+    return std::make_unique<rmlui_bgfx::RenderInterface>(config);
+}
+
 } // namespace BackendTest
 #endif
 

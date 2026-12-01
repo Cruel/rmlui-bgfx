@@ -147,6 +147,7 @@ void BgfxReferenceRenderer::begin_frame(const SurfaceMetrics& surface,
     m_depth_stencil_format = depth_stencil_format;
     ++m_frame_index;
     m_frame_failed = false;
+    m_frame_error = nullptr;
     m_scissor_enabled = false;
     m_scissor_region = Rml::Rectanglei::FromPositionSize(
         {0, 0}, {m_surface.framebuffer_width, m_surface.framebuffer_height});
@@ -178,7 +179,7 @@ void BgfxReferenceRenderer::begin_frame(const SurfaceMetrics& surface,
 
 void BgfxReferenceRenderer::end_frame()
 {
-    if (m_frame_failed) {
+    if (m_frame_failed || m_ctx.pass_builder->exhausted()) {
         m_layer_stack.clear();
         m_layer_stack.push_back(Rml::LayerHandle(0));
         prune_unused_targets();
@@ -188,8 +189,11 @@ void BgfxReferenceRenderer::end_frame()
         std::fprintf(stderr,
                      "[rmlui] reference renderer unbalanced layer stack at frame end: %zu\n",
                      m_layer_stack.size());
+        fail_frame("reference renderer unbalanced layer stack at frame end");
         m_layer_stack.clear();
         m_layer_stack.push_back(Rml::LayerHandle(0));
+        prune_unused_targets();
+        return;
     }
     ReferenceLayer* root = layer_for_handle(Rml::LayerHandle(0));
     if (!root || !bgfx::isValid(root->color)) {
@@ -249,7 +253,13 @@ void BgfxReferenceRenderer::render_geometry(Rml::CompiledGeometryHandle geometry
     }
     ReferenceLayer* layer = active_layer();
     if (!layer || !bgfx::isValid(layer->framebuffer)) {
+        fail_frame("reference geometry target unavailable");
         return;
+    }
+    if (m_scissor_enabled) {
+        const auto scissor = clamp_scissor_local(m_scissor_region, layer->bounds.framebuffer);
+        if (scissor.Width() <= 0 || scissor.Height() <= 0)
+            return;
     }
     auto pass =
         m_ctx.pass_builder->geometry(layer->framebuffer, layer->width, layer->height,
@@ -271,7 +281,9 @@ void BgfxReferenceRenderer::render_geometry(Rml::CompiledGeometryHandle geometry
                               ScissorState{m_scissor_enabled, m_scissor_region}, m_transform_valid,
                               m_transform, layer->clip_mask_enabled, layer->msaa_enabled,
                               stencil_test_state_for_ref(layer->stencil_ref)});
-    if (submitted && m_ctx.perf) {
+    if (!submitted) {
+        fail_frame("reference geometry submission failed");
+    } else if (m_ctx.perf) {
         m_ctx.perf->add_geometry(uint64_t(layer->width) * uint64_t(layer->height),
                                  geometry_it->second.index_count);
     }
@@ -293,7 +305,13 @@ void BgfxReferenceRenderer::render_shader(Rml::CompiledShaderHandle shader,
     }
     ReferenceLayer* layer = active_layer();
     if (!layer || !bgfx::isValid(layer->framebuffer)) {
+        fail_frame("reference shader target unavailable");
         return;
+    }
+    if (m_scissor_enabled) {
+        const auto scissor = clamp_scissor_local(m_scissor_region, layer->bounds.framebuffer);
+        if (scissor.Width() <= 0 || scissor.Height() <= 0)
+            return;
     }
     const ShaderRecord& shader_record = shader_it->second;
     const GeometryRecord& geometry_record = geometry_it->second;
@@ -313,13 +331,16 @@ void BgfxReferenceRenderer::render_shader(Rml::CompiledShaderHandle shader,
                                   m_transform_valid, m_transform, layer->clip_mask_enabled,
                                   layer->msaa_enabled,
                                   stencil_test_state_for_ref(layer->stencil_ref)});
-        if (submitted && m_ctx.perf) {
+        if (!submitted) {
+            fail_frame("reference gradient submission failed");
+        } else if (m_ctx.perf) {
             m_ctx.perf->add_gradient();
         }
         break;
     }
     case ShaderRecordKind::Material: {
         if (!m_ctx.material_shaders || !shader_record.material.valid()) {
+            fail_frame("reference material shader unavailable");
             return;
         }
         auto pass = m_ctx.pass_builder->geometry(layer->framebuffer, layer->width, layer->height,
@@ -369,8 +390,9 @@ void BgfxReferenceRenderer::render_shader(Rml::CompiledShaderHandle shader,
         context.translate_uniform = m_ctx.uniforms.translate;
         context.white_texture = m_ctx.white_texture;
         context.premultiplied_blend_state = m_ctx.premultiplied_blend_state;
-        if (m_ctx.material_shaders->submit_decorator_shader(shader_record.material, context) &&
-            m_ctx.perf) {
+        if (!m_ctx.material_shaders->submit_decorator_shader(shader_record.material, context)) {
+            fail_frame("reference material shader submission failed");
+        } else if (m_ctx.perf) {
             m_ctx.perf->add_geometry(uint64_t(layer->width) * uint64_t(layer->height),
                                      geometry_record.index_count);
         }
@@ -430,6 +452,7 @@ Rml::LayerHandle BgfxReferenceRenderer::push_layer()
 
     const Rml::LayerHandle handle = Rml::LayerHandle(m_layer_pool.push());
     if (uint32_t(handle) == LayerPoolPlan::InvalidLayer) {
+        fail_frame("reference renderer layer pool exhausted");
         return handle;
     }
     if (size_t(handle) >= m_layers.size()) {
@@ -545,7 +568,7 @@ void BgfxReferenceRenderer::composite_layers(Rml::LayerHandle source, Rml::Layer
 void BgfxReferenceRenderer::pop_layer()
 {
     if (m_layer_stack.size() <= 1) {
-        std::fprintf(stderr, "[rmlui] reference renderer attempted to pop the base layer\n");
+        fail_frame("reference renderer attempted to pop the base layer");
         return;
     }
     trace("pop layer=%zu", size_t(m_layer_stack.back()));
@@ -559,6 +582,7 @@ Rml::TextureHandle BgfxReferenceRenderer::save_layer_as_texture()
     }
     ReferenceLayer* layer = active_layer();
     if (!layer || !bgfx::isValid(layer->color)) {
+        fail_frame("reference renderer SaveLayerAsTexture source unavailable");
         return 0;
     }
     const Rml::Rectanglei bounds = current_save_bounds();
@@ -594,6 +618,7 @@ Rml::CompiledFilterHandle BgfxReferenceRenderer::save_layer_as_mask_image()
     }
     ReferenceLayer* layer = active_layer();
     if (!layer || !bgfx::isValid(layer->color)) {
+        fail_frame("reference renderer SaveLayerAsMaskImage source unavailable");
         return 0;
     }
     const FbRect bounds = full_frame_rect(m_surface);
@@ -952,6 +977,7 @@ void BgfxReferenceRenderer::prune_unused_targets()
 void BgfxReferenceRenderer::clear_layer(ReferenceLayer& layer, const char* name)
 {
     if (!m_ctx.pass_builder || !bgfx::isValid(layer.framebuffer)) {
+        fail_frame("reference layer clear target unavailable");
         return;
     }
     auto pass = m_ctx.pass_builder->layer_clear(layer.framebuffer, layer.width, layer.height);
@@ -970,6 +996,7 @@ void BgfxReferenceRenderer::fail_frame(const char* message)
 {
     if (!m_frame_failed && message) {
         std::fprintf(stderr, "[rmlui] %s\n", message);
+        m_frame_error = message;
     }
     m_frame_failed = true;
 }
@@ -1077,7 +1104,9 @@ void BgfxReferenceRenderer::submit_clip_mask(const GeometryRecord& geometry,
         *pass, draw_resources(), geometry, adapter,
         BgfxClipMaskDrawState{translation, scissor, command_transform_valid,
                               command_transform.data(), layer->msaa_enabled, stencil_state});
-    if (submitted && m_ctx.perf) {
+    if (!submitted) {
+        fail_frame("reference clip mask submission failed");
+    } else if (m_ctx.perf) {
         m_ctx.perf->add_clip_mask(uint64_t(work.w) * uint64_t(work.h));
     }
 }

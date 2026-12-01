@@ -225,6 +225,23 @@ if(BUILD_TESTING AND NOT TARGET rmlui_bgfx_preserve_backbuffer_readback)
     endforeach()
 endif()
 
+if(BUILD_TESTING AND NOT TARGET rmlui_bgfx_frame_result_readback)
+    add_executable(rmlui_bgfx_frame_result_readback
+        "${CMAKE_CURRENT_LIST_DIR}/frame_result_readback.cpp")
+    set_common_target_options(rmlui_bgfx_frame_result_readback)
+    target_compile_definitions(rmlui_bgfx_frame_result_readback PRIVATE
+        RMLUI_BGFX_SAMPLE_TEST_HOOKS=1)
+    target_link_libraries(rmlui_bgfx_frame_result_readback PRIVATE
+        rmlui_backend_SDL_BGFX rmlui_core)
+    add_dependencies(rmlui_bgfx_frame_result_readback rmlui_bgfx_sample_shaders)
+    foreach(_render_path IN ITEMS reference optimized)
+        add_test(NAME "rmlui_bgfx_frame_result_${_render_path}"
+            COMMAND rmlui_bgfx_frame_result_readback "${_render_path}")
+        set_tests_properties("rmlui_bgfx_frame_result_${_render_path}" PROPERTIES
+            LABELS "gpu;readback;frame-result" TIMEOUT 30 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
 set(PROJECT_SOURCE_DIR "${_saved_project_source_dir}")
 
 set(_rmlui_bgfx_sample_targets
@@ -239,6 +256,7 @@ set(_rmlui_bgfx_sample_targets
     rmlui_bgfx_sample_effects_probe
     rmlui_bgfx_sample_effects_probe_gl3
     rmlui_bgfx_preserve_backbuffer_readback
+    rmlui_bgfx_frame_result_readback
     rmlui_bgfx_sample_harfbuzz
     rmlui_bgfx_sample_invaders
     rmlui_bgfx_sample_load_document

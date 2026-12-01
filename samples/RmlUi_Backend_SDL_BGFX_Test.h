@@ -1,6 +1,7 @@
 #pragma once
 
 #include <rmlui_bgfx/config.hpp>
+#include <rmlui_bgfx/render_interface.hpp>
 
 #include <bgfx/bgfx.h>
 
@@ -21,5 +22,8 @@ struct Screenshot {
 void ResetScreenshot();
 [[nodiscard]] bool TakeScreenshot(Screenshot& out);
 [[nodiscard]] rmlui_bgfx::SurfaceMetrics GetSurfaceMetrics();
+[[nodiscard]] std::unique_ptr<rmlui_bgfx::RenderInterface>
+CreateOffscreenRenderer(rmlui_bgfx::SurfaceMetrics surface, rmlui_bgfx::ViewRange views,
+                        rmlui_bgfx::RenderPath path, bgfx::FrameBufferHandle framebuffer);
 
 } // namespace BackendTest

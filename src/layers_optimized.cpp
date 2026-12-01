@@ -172,7 +172,7 @@ void composite_layers_optimized(BgfxLayerSystem& layer_system, const BgfxLayerCo
             *ctx.root_requires_preservation = true;
         }
         if (ctx.fail_frame) {
-            ctx.fail_frame(nullptr);
+            ctx.fail_frame("CompositeLayers requires offscreen root preservation");
         }
         RMLUI_BGFX_TRACE(ctx.trace, TraceCategory::Composite, "skip", "CompositeLayers", {
             line.field("src", size_t(source));
@@ -183,6 +183,8 @@ void composite_layers_optimized(BgfxLayerSystem& layer_system, const BgfxLayerCo
     }
     if (!ctx.filter_pipeline || !ctx.recorded_content_bounds || !ctx.materialize_layer ||
         !ctx.ensure_target || !ctx.composite) {
+        if (ctx.fail_frame)
+            ctx.fail_frame("CompositeLayers rendering context unavailable");
         RMLUI_BGFX_TRACE_FAILURE(ctx.trace, "CompositeLayers", "missing callbacks", {
             line.field("src", size_t(source));
             line.field("dst", size_t(destination));
@@ -356,6 +358,8 @@ void composite_layers_optimized(BgfxLayerSystem& layer_system, const BgfxLayerCo
         destination_layer =
             layer_system.materialized_layer_for_handle(destination, ctx.direct_base_requested);
         if (!source_layer || !destination_layer) {
+            if (ctx.fail_frame)
+                ctx.fail_frame("CompositeLayers self layer unavailable");
             RMLUI_BGFX_TRACE_FAILURE(ctx.trace, "CompositeLayers", "self layer missing", {
                 line.field("src", size_t(source));
                 line.field("dst", size_t(destination));
@@ -397,6 +401,8 @@ void composite_layers_optimized(BgfxLayerSystem& layer_system, const BgfxLayerCo
             filter_source_bounds,
             has_effective_filters ? filters : Rml::Span<const Rml::CompiledFilterHandle>());
         if (!bgfx::isValid(filtered.output.texture)) {
+            if (ctx.fail_frame)
+                ctx.fail_frame("CompositeLayers self-filter failed");
             RMLUI_BGFX_TRACE_FAILURE(ctx.trace, "CompositeLayers", "invalid self-filter output", {
                 line.field("src", size_t(source));
                 line.field("dst", size_t(destination));
@@ -415,6 +421,8 @@ void composite_layers_optimized(BgfxLayerSystem& layer_system, const BgfxLayerCo
         destination_layer =
             layer_system.materialized_layer_for_handle(destination, ctx.direct_base_requested);
         if (!destination_layer) {
+            if (ctx.fail_frame)
+                ctx.fail_frame("CompositeLayers self destination unavailable");
             return;
         }
         bool destination_clip = destination_layer->clip_mask_enabled;
@@ -425,6 +433,8 @@ void composite_layers_optimized(BgfxLayerSystem& layer_system, const BgfxLayerCo
             destination_layer =
                 layer_system.materialized_layer_for_handle(destination, ctx.direct_base_requested);
             if (!destination_layer) {
+                if (ctx.fail_frame)
+                    ctx.fail_frame("CompositeLayers destination unavailable after clip replay");
                 return;
             }
             destination_clip = true;
@@ -476,6 +486,8 @@ void composite_layers_optimized(BgfxLayerSystem& layer_system, const BgfxLayerCo
         filter_source_bounds,
         has_effective_filters ? filters : Rml::Span<const Rml::CompiledFilterHandle>());
     if (!bgfx::isValid(filtered.output.texture)) {
+        if (ctx.fail_frame)
+            ctx.fail_frame("CompositeLayers filter pipeline failed");
         RMLUI_BGFX_TRACE_FAILURE(ctx.trace, "CompositeLayers", "invalid filter output", {
             line.field("src", size_t(source));
             line.field("dst", size_t(destination));

@@ -162,6 +162,7 @@ public:
     Rml::CompiledFilterHandle save_layer_as_mask_image();
 
     [[nodiscard]] bool frame_failed() const { return m_frame_failed; }
+    [[nodiscard]] const char* frame_error() const { return m_frame_error; }
     [[nodiscard]] size_t stack_size() const { return m_layer_stack.size(); }
     [[nodiscard]] bool geometry_in_use(Rml::CompiledGeometryHandle geometry) const;
 
@@ -243,6 +244,7 @@ private:
 
     uint64_t m_frame_index = 0;
     bool m_frame_failed = false;
+    const char* m_frame_error = nullptr;
     bool m_scissor_enabled = false;
     Rml::Rectanglei m_scissor_region = Rml::Rectanglei::FromPositionSize({0, 0}, {0, 0});
     bool m_transform_valid = false;

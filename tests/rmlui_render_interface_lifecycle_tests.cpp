@@ -7,6 +7,7 @@
 #include <bgfx/bgfx.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -142,10 +143,60 @@ TEST_CASE("RmlUi bgfx external pass reservations advance the shared view range")
     CHECK(*second == 41);
     CHECK(*third == 42);
     CHECK_FALSE(exhausted);
+    using rmlui_bgfx::FrameResultCode;
+    CHECK(renderer.frame_result().code == FrameResultCode::ViewRangeExhausted);
+    CHECK_FALSE(renderer.frame_result().message.empty());
 
     const auto reset = renderer.reserve_external_pass(false);
     REQUIRE(reset);
     CHECK(*reset == 40);
+    CHECK(renderer.frame_result().code == FrameResultCode::Incomplete);
+}
+
+TEST_CASE("RmlUi bgfx frame results preserve failure across continuation segments")
+{
+    BgfxNoopScope bgfx;
+    REQUIRE(bgfx.initialized());
+    NullShaderProvider shaders;
+    NullTextureLoader textures;
+    CapturingDiagnostics diagnostics;
+
+    const auto path = GENERATE(rmlui_bgfx::RenderPath::Reference,
+                               rmlui_bgfx::RenderPath::Optimized);
+    using rmlui_bgfx::FrameResultCode;
+    rmlui_bgfx::RendererConfig config;
+    config.surface = {64, 64, 64, 64, 1.0f, 1.0f};
+    config.views = {40, 41};
+    config.shaders = &shaders;
+    config.textures = &textures;
+    config.diagnostics = &diagnostics;
+    config.render_path = path;
+    config.reference_msaa_samples = 0;
+    config.preserve_backbuffer = true;
+    rmlui_bgfx::RenderInterface renderer(config);
+
+    REQUIRE(renderer.reserve_external_pass(false));
+    REQUIRE(renderer.reserve_external_pass(true));
+    renderer.begin_frame_continuation();
+    renderer.end_frame();
+    const auto failure = renderer.frame_result();
+    CHECK(failure.code == FrameResultCode::ViewRangeExhausted);
+    CHECK_FALSE(failure.message.empty());
+
+    renderer.begin_frame_continuation();
+    renderer.end_frame();
+    CHECK(renderer.frame_result().code == failure.code);
+    CHECK(renderer.frame_result().message == failure.message);
+
+    bgfx::frame();
+    renderer.begin_frame();
+    CHECK(renderer.frame_result().code == FrameResultCode::Incomplete);
+    // Missing system programs are a rendering failure rather than successful publication.
+    renderer.end_frame();
+    CHECK(renderer.frame_result().code == FrameResultCode::RenderingFailed);
+    CHECK_FALSE(renderer.frame_result().message.empty());
+    // The caller's captured result remains valid after reset.
+    CHECK(failure.code == FrameResultCode::ViewRangeExhausted);
 }
 
 TEST_CASE("RmlUi target cache layer metadata generations are stable across compatible reuse")

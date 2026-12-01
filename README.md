@@ -31,6 +31,49 @@ Consumers should link against:
 target_link_libraries(my_app PRIVATE rmlui_bgfx::rmlui_bgfx)
 ```
 
+## Frame submission results and offscreen publication
+
+After rendering a Context, inspect the renderer's result before admitting its output:
+
+```cpp
+renderer.set_output_framebuffer(scratch_framebuffer);
+renderer.begin_frame();
+context->Render();
+renderer.end_frame();
+const auto result = renderer.frame_result();
+if (result) {
+    // Promote the scratch texture for sampling in later bgfx views.
+} else {
+    // Keep the previous successful texture; report result.code and result.message.
+}
+```
+
+`FrameResultCode::Success` means the renderer completed CPU-side submission without a
+detected rendering failure. `Incomplete` means no segment has completed since the
+last reset (or a new segment is underway). `ViewRangeExhausted` identifies a failed
+pass reservation; `RenderingFailed` carries the first available rendering diagnostic.
+Results are returned by value and remain valid after subsequent frames. They do not
+indicate GPU completion, device health, or whether RmlUi itself substituted unsupported
+content before invoking renderer callbacks.
+
+`begin_frame()` and `reserve_external_pass(false)` reset the result and scheduler.
+`begin_frame_continuation()` and `reserve_external_pass(true)` share the scheduler
+and preserve the first reported failure until an independent frame begins. Inspect
+the result after the last segment and external reservation when submitting a group.
+
+For transactional offscreen use, allocate a separate scratch framebuffer and retain
+the previous successful output texture independently. A valid external framebuffer
+already disables the optimized direct-to-backbuffer shortcut. Even so, a failed
+submission can have queued writes to its destination (for example, a clear before a
+failed final composite); do not render a tentative frame into the retained texture.
+With `preserve_backbuffer=true`, the application is responsible for clearing scratch
+color in a preceding view when a transparent standalone output is desired.
+
+No extra `bgfx::frame()` or readback is necessary to inspect the result. bgfx executes
+queued commands later, so consumers must order sampling after the producer's view
+range and retain the submitted framebuffer and textures until their queued uses
+have completed. The consumer owns promotion, retirement, and retry policy.
+
 ## Shader sources
 
 The reusable renderer's bgfx shader sources live under `shaders/bgfx`. CMake helper functions in `cmake/RmlUiBgfxShaders.cmake` can compile or stage the required programs into an application's runtime shader tree.
@@ -90,7 +133,9 @@ cmake --build --preset samples-all
 The sample build also includes GPU readbacks for `RendererConfig::preserve_backbuffer`. They clear
 the real backbuffer to a sentinel color, render a half-transparent RmlUi document, and verify both
 the transparent and opaque regions with the option enabled and disabled on the reference and
-optimized render paths. On a headless Linux host, run them under Xvfb:
+optimized render paths. The frame-result readbacks additionally check final-composite and
+effect-pass exhaustion, continuation failure retention, and recovery without modifying the
+previously successful offscreen texture. On a headless Linux host, run them under Xvfb:
 
 ```sh
 xvfb-run -a -s "-screen 0 1280x720x24" ctest --preset linux-samples

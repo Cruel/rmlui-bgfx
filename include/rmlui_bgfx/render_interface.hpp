@@ -2,6 +2,7 @@
 
 #define RMLUI_BGFX_HAS_FRAME_CONTINUATION 1
 #define RMLUI_BGFX_HAS_EXTERNAL_PASS_RESERVATION 1
+#define RMLUI_BGFX_HAS_FRAME_RESULT 1
 
 #include <rmlui_bgfx/config.hpp>
 
@@ -10,8 +11,26 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 
 namespace rmlui_bgfx {
+
+enum class FrameResultCode {
+    Incomplete,
+    Success,
+    ViewRangeExhausted,
+    RenderingFailed,
+};
+
+struct FrameResult {
+    FrameResultCode code = FrameResultCode::Incomplete;
+    std::string message;
+
+    [[nodiscard]] explicit operator bool() const noexcept
+    {
+        return code == FrameResultCode::Success;
+    }
+};
 
 class RenderInterface final : public Rml::RenderInterface {
 public:
@@ -30,6 +49,9 @@ public:
     // RmlUi submissions without knowing their internal pass count.
     [[nodiscard]] std::optional<bgfx::ViewId> reserve_external_pass(bool continue_view_range);
     void end_frame();
+    // CPU submission result, not GPU completion. Failures survive continuation segments;
+    // begin_frame() or reserve_external_pass(false) starts a new result.
+    [[nodiscard]] FrameResult frame_result() const;
     [[nodiscard]] std::uint64_t frame_index() const;
     void set_perf_logging_enabled(bool enabled);
     void set_base_direct_compatibility(bool enabled);

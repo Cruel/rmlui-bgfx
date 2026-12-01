@@ -86,7 +86,7 @@
       "configurePreset": "linux-samples",
       "filter": {
         "include": {
-          "label": "preserve-backbuffer"
+          "label": "preserve-backbuffer|frame-result"
         }
       },
       "output": {
