@@ -18,6 +18,18 @@ jobs:
     env:
       VCPKG_ROOT: ${{ github.workspace }}/.vcpkg
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
+      VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/.github/ci/triplets
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 6G
+      # Inherited by vcpkg's CMake subprocesses as well as the main builds.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      # Keep CMake/vcpkg compiler detection on the real compiler, even when
+      # the ccache masquerade directory is on PATH for other build scripts.
+      CC: /usr/bin/cc
+      CXX: /usr/bin/c++
 
     steps:
       - name: Checkout rmlui-bgfx
@@ -37,6 +49,7 @@ jobs:
             autoconf-archive \
             automake \
             build-essential \
+            ccache \
             cmake \
             curl \
             git \
@@ -66,13 +79,38 @@ jobs:
             xvfb \
             zip
 
+      - name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          # Cache entries are immutable; publish a fresh snapshot each run.
+          key: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Initialize ccache
+        run: |
+          ccache --version
+          ccache --max-size="$CCACHE_MAXSIZE"
+          ccache --zero-stats
+          echo /usr/lib/ccache >> "$GITHUB_PATH"
+
       - name: Restore vcpkg binary cache
-        uses: actions/cache@v5
+        id: vcpkg-cache
+        uses: actions/cache/restore@v5
         with:
           path: .vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json', '.github/ci/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            vcpkg-${{ runner.os }}-
+            vcpkg-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg.json', '.github/ci/**') }}-
+            vcpkg-v2-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Record restored vcpkg cache size
+        id: vcpkg-before
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          echo "packages=$(find "$VCPKG_DEFAULT_BINARY_CACHE" -type f -name '*.zip' | wc -l)" >> "$GITHUB_OUTPUT"
 
       - name: Bootstrap vcpkg
         run: |
@@ -85,7 +123,10 @@ jobs:
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
 
       - name: Configure renderer
-        run: cmake --preset linux-release
+        run: >-
+          cmake --preset linux-release
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build renderer
         run: cmake --build --preset linux-release --parallel 2
@@ -94,10 +135,40 @@ jobs:
         run: ctest --preset linux-release
 
       - name: Configure samples
-        run: cmake --preset linux-samples -DRMLUI_BGFX_RMLUI_SOURCE_DIR=${{ github.workspace }}/external/RmlUi
+        run: >-
+          cmake --preset linux-samples
+          -DRMLUI_BGFX_RMLUI_SOURCE_DIR="${{ github.workspace }}/external/RmlUi"
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build samples
         run: cmake --build --preset samples-all --parallel 2
+
+      - name: Show compiler cache statistics
+        id: compiler-stats
+        if: always()
+        run: |
+          ccache --show-stats
+          misses=$(ccache --print-stats | awk '$1 == "cache_miss" { print $2 }')
+          echo "misses=$misses" >> "$GITHUB_OUTPUT"
+
+      - name: Save compiler cache
+        if: steps.compiler-cache.outputs.cache-matched-key == '' || steps.compiler-stats.outputs.misses != '0'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Record updated vcpkg cache size
+        id: vcpkg-after
+        run: echo "packages=$(find "$VCPKG_DEFAULT_BINARY_CACHE" -type f -name '*.zip' | wc -l)" >> "$GITHUB_OUTPUT"
+
+      - name: Save vcpkg binary cache
+        if: steps.vcpkg-cache.outputs.cache-matched-key == '' || steps.vcpkg-before.outputs.packages != steps.vcpkg-after.outputs.packages
+        uses: actions/cache/save@v5
+        with:
+          path: .vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Run preserve-backbuffer GPU readbacks
         run: xvfb-run -a -s "-screen 0 1280x720x24" ctest --preset linux-samples
